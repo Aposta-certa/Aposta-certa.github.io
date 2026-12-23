@@ -235,16 +235,19 @@ function peerHost(code,cb){
 function peerJoin(code,cb){
   if(!window.Peer){setTimeout(()=>cb.onError({type:'nopeer'}),0);return{close(){}}}
   const peer=new Peer();
-  peer.on('error',e=>cb.onError(e));
+  let c=null,t=null,closed=false;
+  // com a conexão direta aberta, perder o servidor de salas não atrapalha o jogo
+  peer.on('error',e=>{if(!closed&&!(c&&c.open))cb.onError(e)});
   peer.on('open',()=>{
-    const c=peer.connect(PFX+code,{reliable:true});
-    const t=setTimeout(()=>{if(!c.open)cb.onError({type:'timeout'})},12000);
+    if(c)return;
+    c=peer.connect(PFX+code,{reliable:true});
+    t=setTimeout(()=>{if(!closed&&!c.open)cb.onError({type:'timeout'})},12000);
     c.on('open',()=>{clearTimeout(t);cb.onOpen({send:o=>{if(c.open)c.send(o)}})});
     c.on('data',d=>cb.onData(d));
-    c.on('close',()=>cb.onClose());
-    c.on('error',e=>cb.onError(e));
+    c.on('close',()=>{if(!closed)cb.onClose()});
+    c.on('error',e=>{if(!closed)cb.onError(e)});
   });
-  return{close(){try{peer.destroy()}catch(e){}}};
+  return{close(){closed=true;clearTimeout(t);try{peer.destroy()}catch(e){}}};
 }
 const hostNet=LOCAL?localHost:peerHost, joinNet=LOCAL?localJoin:peerJoin;
 
@@ -364,8 +367,10 @@ function clientJoin(code){
     onData:d=>{if(d&&d.t==='state'){cState=d.s;show(d.s)}},
     onClose:()=>lost(code),
     onError:e=>{
-      const m=e&&e.type==='peer-unavailable'?'Sala não encontrada. Confira o código com quem criou.':'Não consegui conectar ('+(e&&e.type||'erro')+').';
+      const net=['network','server-error','socket-error','socket-closed','disconnected'].includes(e&&e.type);
+      const m=e&&e.type==='peer-unavailable'?'Sala não encontrada. Confira o código com quem criou.':net?'Não consegui falar com o servidor de salas (network). Troque de Wi-Fi para 4G/5G (ou o contrário) e tente de novo.':'Não consegui conectar ('+(e&&e.type||'erro')+').';
       if(cState){lost(code);return}
+      if(net&&retry<4){retry++;showConnecting('Conectando de novo…');clearTimeout(cTimer);cTimer=setTimeout(()=>clientJoin(code),2000);return}
       connErr=m;show(null)}});
 }
 function lost(code){
