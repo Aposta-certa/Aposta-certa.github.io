@@ -221,13 +221,16 @@ function localJoin(code,cb){
 function peerHost(code,cb){
   if(!window.Peer){setTimeout(()=>cb.onError({type:'nopeer'}),0);return{send(){},close(){}}}
   const peer=new Peer(PFX+code);const conns=new Map();
-  peer.on('open',()=>cb.onReady());
-  peer.on('error',e=>cb.onError(e));
+  // o celular derruba a ligação com o servidor ao trocar de app; reconecta com o mesmo código
+  let opened=false,again=null;
+  peer.on('open',()=>{if(!opened){opened=true;cb.onReady()}});
+  peer.on('disconnected',()=>{if(!opened||peer.destroyed)return;clearTimeout(again);again=setTimeout(()=>{if(peer.disconnected&&!peer.destroyed)peer.reconnect()},1500)});
+  peer.on('error',e=>{if(!opened||peer.destroyed)cb.onError(e)});
   peer.on('connection',c=>{
     c.on('data',d=>{if(d&&d.t==='join'){c._pid=d.pid;conns.set(d.pid,c)}if(c._pid)cb.onMsg(c._pid,d)});
     c.on('close',()=>{if(c._pid&&conns.get(c._pid)===c){conns.delete(c._pid);cb.onClose(c._pid)}});
   });
-  return{send(pid,o){const c=conns.get(pid);if(c&&c.open)try{c.send(o)}catch(e){}},close(){try{peer.destroy()}catch(e){}}};
+  return{send(pid,o){const c=conns.get(pid);if(c&&c.open)try{c.send(o)}catch(e){}},close(){clearTimeout(again);try{peer.destroy()}catch(e){}}};
 }
 function peerJoin(code,cb){
   if(!window.Peer){setTimeout(()=>cb.onError({type:'nopeer'}),0);return{close(){}}}
