@@ -123,7 +123,7 @@ details ul{padding-left:20px;margin:.6em 0 0}details li{color:var(--mut);line-he
 <div id="app"></div>
 </main>
 
-<script src="peerjs.min.js"></script>
+<script src="mqtt.min.js"></script>
 <script src="perguntas.js"></script>
 <script>
 (function(){
@@ -218,41 +218,52 @@ function localJoin(code,cb){
   setTimeout(()=>cb.onOpen({send:o=>bc.postMessage({to:'host',from:ME.pid,data:o})}),0);
   return{close(){bc.close()}};
 }
-function peerHost(code,cb){
-  if(!window.Peer){setTimeout(()=>cb.onError({type:'nopeer'}),0);return{send(){},close(){}}}
-  const peer=new Peer(PFX+code);const conns=new Map();
-  // o celular derruba a ligação com o servidor ao trocar de app; reconecta com o mesmo código
-  let opened=false,again=null;
-  peer.on('open',()=>{if(!opened){opened=true;cb.onReady()}});
-  peer.on('disconnected',()=>{if(!opened||peer.destroyed)return;clearTimeout(again);again=setTimeout(()=>{if(peer.disconnected&&!peer.destroyed)peer.reconnect()},1500)});
-  peer.on('error',e=>{if(!opened||peer.destroyed)cb.onError(e)});
-  peer.on('connection',c=>{
-    c.on('data',d=>{if(d&&d.t==='join'){c._pid=d.pid;conns.set(d.pid,c)}if(c._pid)cb.onMsg(c._pid,d)});
-    c.on('close',()=>{if(c._pid&&conns.get(c._pid)===c){conns.delete(c._pid);cb.onClose(c._pid)}});
-  });
-  return{send(pid,o){const c=conns.get(pid);if(c&&c.open)try{c.send(o)}catch(e){}},close(){clearTimeout(again);try{peer.destroy()}catch(e){}}};
+// Os celulares conversam por um servidor público de mensagens (MQTT), sem ligação direta entre eles.
+// clean:false + qos 1: o que chega enquanto o celular está pausado é entregue quando ele volta.
+const BROKER='wss://broker.emqx.io:8084/mqtt';
+const topic=(code,t)=>PFX+'v2/'+code+'/'+t;
+function mqttOpen(clientId,extra){
+  const c=mqtt.connect(BROKER,Object.assign({clientId,clean:false,keepalive:20,reconnectPeriod:2000,connectTimeout:10000},extra));
+  // ao voltar de outro app o iPhone pode manter uma conexão morta: derruba e reconecta
+  let hid=0;
+  const vis=()=>{if(document.hidden)hid=Date.now();else if(hid&&Date.now()-hid>3000){hid=0;if(c.stream)c.stream.destroy()}};
+  document.addEventListener('visibilitychange',vis);
+  c.on('error',()=>{});   // a própria biblioteca tenta de novo
+  return{c,pub(t,o){c.publish(t,JSON.stringify(o),{qos:1})},
+    sub(ts,fn){c.subscribe(ts,{qos:1},err=>{if(!err&&fn)fn()})},
+    end(){document.removeEventListener('visibilitychange',vis);c.end()}};
 }
-function peerJoin(code,cb){
-  if(!window.Peer){setTimeout(()=>cb.onError({type:'nopeer'}),0);return{close(){}}}
-  const peer=new Peer();
-  let c=null,t=null,closed=false;
-  // com a conexão direta aberta, perder o servidor de salas não atrapalha o jogo
-  peer.on('error',e=>{if(!closed&&!(c&&c.open))cb.onError(e)});
-  peer.on('open',()=>{
-    if(c)return;
-    c=peer.connect(PFX+code,{reliable:true});
-    t=setTimeout(()=>{if(!closed&&!c.open)cb.onError({type:'timeout'})},12000);
-    c.on('open',()=>{clearTimeout(t);cb.onOpen({send:o=>{if(c.open)c.send(o)}})});
-    c.on('data',d=>cb.onData(d));
-    c.on('close',()=>{if(!closed)cb.onClose()});
-    c.on('error',e=>{if(!closed)cb.onError(e)});
+const parse=b=>{try{const o=JSON.parse(b.toString());return o&&typeof o==='object'?o:null}catch(e){return null}};
+function netHost(code,cb){
+  if(!window.mqtt){setTimeout(()=>cb.onError({type:'nopeer'}),0);return{send(){},close(){}}}
+  const m=mqttOpen('ac-h-'+code+'-'+ME.pid);
+  let opened=false;
+  const t=setTimeout(()=>{if(!opened)cb.onError({type:'network'})},14000);
+  m.c.on('connect',()=>m.sub(topic(code,'h'),()=>{
+    m.pub(topic(code,'all'),{t:'hello'});   // chama de volta quem já estava na sala
+    if(!opened){opened=true;clearTimeout(t);cb.onReady()}
+  }));
+  m.c.on('message',(tp,b)=>{
+    const o=parse(b);if(!o||typeof o.from!=='string'||o.from===ME.pid||!o.d)return;
+    if(o.d.t==='bye')cb.onClose(o.from);else cb.onMsg(o.from,o.d);
   });
-  return{close(){closed=true;clearTimeout(t);try{peer.destroy()}catch(e){}}};
+  return{send(pid,o){m.pub(topic(code,'p/'+pid),o)},close(){clearTimeout(t);m.end()}};
 }
-const hostNet=LOCAL?localHost:peerHost, joinNet=LOCAL?localJoin:peerJoin;
+function netJoin(code,cb){
+  if(!window.mqtt){setTimeout(()=>cb.onError({type:'nopeer'}),0);return{close(){}}}
+  const bye={from:ME.pid,d:{t:'bye'}};
+  const m=mqttOpen('ac-p-'+code+'-'+ME.pid,{will:{topic:topic(code,'h'),payload:JSON.stringify(bye),qos:1}});
+  const conn={send:o=>m.pub(topic(code,'h'),{from:ME.pid,d:o})};
+  let opened=false;
+  const t=setTimeout(()=>{if(!opened)cb.onError({type:'network'})},14000);
+  m.c.on('connect',()=>m.sub([topic(code,'p/'+ME.pid),topic(code,'all')],()=>{opened=true;clearTimeout(t);cb.onOpen(conn)}));
+  m.c.on('message',(tp,b)=>{const o=parse(b);if(!o)return;if(o.t==='hello')cb.onOpen(conn);else cb.onData(o)});
+  return{close(){clearTimeout(t);if(m.c.connected)m.pub(topic(code,'h'),bye);m.end()}};
+}
+const hostNet=LOCAL?localHost:netHost, joinNet=LOCAL?localJoin:netJoin;
 
 /* =====================  ANFITRIÃO (lógica do jogo)  ===================== */
-let R=null,net=null,connErr=null,retry=0,wake=null,hostT=null,ready=false;
+let R=null,net=null,connErr=null,wake=null,hostT=null,ready=false;
 const newRoom=code=>({code,hostPid:ME.pid,phase:'lobby',players:[],rounds:8,round:0,q:null,roster:[],guesses:{},votes:{},cards:[],authors:{},reveal:null,used:[]});
 const getP=id=>R.players.find(p=>p.id===id);
 const active=()=>R.roster.filter(id=>{const p=getP(id);return p&&p.on});
@@ -348,35 +359,35 @@ function hostStart(code,saved){
   clearTimeout(hostT);ready=false;
   hostT=setTimeout(()=>{if(!ready){connErr='O serviço de conexão não respondeu em 15 segundos (timeout). Pode ser sua rede ou o serviço fora do ar. Tente trocar de Wi-Fi para 4G (ou o contrário).';show(null)}},15000);
   net=hostNet(code,{onMsg:hostMsg,onClose:hostClosed,
-    onReady:()=>{ready=true;clearTimeout(hostT);retry=0;location.hash='sala='+code;store.set('ac_host',R);try{if(navigator.wakeLock)navigator.wakeLock.request('screen').then(w=>wake=w).catch(()=>{})}catch(e){}pushState()},
+    onReady:()=>{ready=true;clearTimeout(hostT);location.hash='sala='+code;store.set('ac_host',R);try{if(navigator.wakeLock)navigator.wakeLock.request('screen').then(w=>wake=w).catch(()=>{})}catch(e){}pushState()},
     onError:e=>{
-      if(e&&e.type==='unavailable-id'){
-        if(saved&&retry<6){retry++;showConnecting('Reconectando a sala…');setTimeout(()=>hostStart(code,saved),2500);return}
-        if(!saved){hostStart(mkCode());return}
-      }
-      clearTimeout(hostT);connErr='Não consegui criar a sala. Detalhe técnico: '+(e&&e.type||'erro')+(e&&e.message?' – '+String(e.message).slice(0,120):'');show(null)}});
+      clearTimeout(hostT);connErr='Não consegui criar a sala. Detalhe técnico: '+(e&&e.type||'erro')+'. Troque de Wi-Fi para 4G/5G (ou o contrário) e tente de novo.';show(null)}});
 }
 
 /* =====================  JOGADOR (cliente)  ===================== */
 let cn=null,cnet=null,cState=null,cTimer=null;
+function leaveJoin(){clearInterval(cTimer);if(cnet)cnet.close();cnet=null;cn=null}
 function clientJoin(code){
-  cState=null;connErr=null;showConnecting('Entrando na sala '+code+'…');
-  if(cnet)cnet.close();
+  leaveJoin();cState=null;connErr=null;showConnecting('Entrando na sala '+code+'…');
+  const hello=()=>{if(cn)cn.send({t:'join',pid:ME.pid,name:ME.name,av:ME.av})};
+  let waited=0;
+  cTimer=setInterval(()=>{
+    if(cState){clearInterval(cTimer);return}
+    hello();
+    if(++waited===3){
+      showConnecting('Esperando o criador da sala '+code+'… Confira o código. Se ele saiu do jogo, peça para voltar.');
+      app.insertAdjacentHTML('beforeend','<button class="btn ghost" id="quit">Voltar ao início</button>');
+      $('quit').onclick=()=>{leaveJoin();location.hash='';viewHome()};
+    }
+  },3000);
   cnet=joinNet(code,{
-    onOpen:c=>{cn=c;retry=0;c.send({t:'join',pid:ME.pid,name:ME.name,av:ME.av})},
+    onOpen:c=>{cn=c;hello()},
     onData:d=>{if(d&&d.t==='state'){cState=d.s;show(d.s)}},
-    onClose:()=>lost(code),
+    onClose:()=>{},
     onError:e=>{
-      const net=['network','server-error','socket-error','socket-closed','disconnected'].includes(e&&e.type);
-      const m=e&&e.type==='peer-unavailable'?'Sala não encontrada. Confira o código com quem criou.':net?'Não consegui falar com o servidor de salas (network). Troque de Wi-Fi para 4G/5G (ou o contrário) e tente de novo.':'Não consegui conectar ('+(e&&e.type||'erro')+').';
-      if(cState){lost(code);return}
-      if(net&&retry<4){retry++;showConnecting('Conectando de novo…');clearTimeout(cTimer);cTimer=setTimeout(()=>clientJoin(code),2000);return}
-      connErr=m;show(null)}});
-}
-function lost(code){
-  cn=null;
-  if(retry<5){retry++;showConnecting('Conexão perdida. Reconectando…');clearTimeout(cTimer);cTimer=setTimeout(()=>clientJoin(code),2500)}
-  else{connErr='A conexão com a sala caiu.';show(null)}
+      if(cState)return;
+      leaveJoin();
+      connErr='Não consegui falar com o servidor de salas ('+(e&&e.type||'erro')+'). Troque de Wi-Fi para 4G/5G (ou o contrário) e tente de novo.';show(null)}});
 }
 function send(m){if(R&&R.hostPid===ME.pid)hostMsg(ME.pid,m);else if(cn)cn.send(m)}
 
@@ -439,8 +450,8 @@ const isHost=s=>s.hostPid===ME.pid;
 function show(s){
   if(!s){
     if(connErr){app.innerHTML='<div class="card center"><p class="big">😕</p><div class="err">'+esc(connErr)+'</div><button class="btn" id="again">Tentar de novo</button><button class="btn ghost" id="home">Voltar ao início</button></div>';
-      $('again').onclick=()=>{retry=0;const c=codeFromHash();if(R&&R.hostPid===ME.pid)hostStart(R.code,R);else if(c)clientJoin(c);else viewHome()};
-      $('home').onclick=()=>{R=null;connErr=null;store.del('ac_host');if(cnet)cnet.close();location.hash='';viewHome()}}
+      $('again').onclick=()=>{const c=codeFromHash();if(R&&R.hostPid===ME.pid)hostStart(R.code,R);else if(c)clientJoin(c);else viewHome()};
+      $('home').onclick=()=>{R=null;connErr=null;store.del('ac_host');leaveJoin();location.hash='';viewHome()}}
     return;
   }
   const key=s.phase+':'+s.round;
