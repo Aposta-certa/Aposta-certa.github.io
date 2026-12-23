@@ -24,7 +24,7 @@ body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background
 .bg i:nth-child(2){width:360px;height:360px;background:#ff7a1a;right:-140px;top:30%;opacity:.28;animation-duration:22s}
 .bg i:nth-child(3){width:380px;height:380px;background:#14c4a8;left:20%;bottom:-180px;opacity:.25;animation-duration:26s}
 @keyframes drift{to{transform:translate(40px,50px) scale(1.15)}}
-main{width:100%;max-width:560px;padding:calc(14px + env(safe-area-inset-top)) 16px calc(48px + env(safe-area-inset-bottom))}
+main{width:100%;max-width:560px;padding:calc(14px + env(safe-area-inset-top)) 16px calc(96px + env(safe-area-inset-bottom))}
 header{display:flex;align-items:center;gap:12px;margin-bottom:16px}
 .logo{width:48px;height:48px;border-radius:14px;flex:none;box-shadow:0 6px 18px #0008}
 h1{font-family:var(--disp);font-size:1.7rem;margin:0;line-height:1;letter-spacing:.3px}
@@ -114,6 +114,18 @@ details ul{padding-left:20px;margin:.6em 0 0}details li{color:var(--mut);line-he
 @keyframes fall{to{transform:translateY(110vh) rotate(720deg)}}
 .hero{text-align:center;margin:6px 0 18px}
 .hero p{margin:6px 0 0;color:var(--mut)}
+[hidden]{display:none!important}
+#chatbtn{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));width:58px;height:58px;border-radius:50%;border:0;font-size:1.6rem;background:linear-gradient(#a58bff,#7a52f0);box-shadow:0 8px 20px #0008;z-index:40}
+#unread{position:absolute;top:-4px;right:-4px;min-width:22px;height:22px;border-radius:99px;background:var(--bad);color:#fff;font-size:.8rem;display:grid;place-items:center;padding:0 5px}
+#chat{position:fixed;left:50%;transform:translateX(-50%);bottom:0;width:100%;max-width:560px;height:min(62vh,460px);z-index:45;display:flex;flex-direction:column;background:#21104d;border:1px solid var(--line);border-radius:22px 22px 0 0;box-shadow:0 -10px 40px #000a}
+.chathead{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;font-family:var(--disp);font-weight:600}
+.chathead button{background:none;border:0;font-size:1.2rem;padding:6px 10px}
+#msgs{flex:1;overflow-y:auto;padding:0 14px;overscroll-behavior:contain}
+.msg{display:flex;gap:8px;margin:8px 0;align-items:flex-start;word-break:break-word}
+.msg small{display:block;color:var(--mut)}
+#chatf{display:flex;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom))}
+#chatf input{flex:1;min-width:0;padding:11px;font-size:1rem}
+#chatf button{border:0;border-radius:14px;padding:0 16px;font-family:var(--disp);font-weight:700;color:#3a1800;background:linear-gradient(#ffc247,#ff9a1f)}
 </style>
 </head>
 <body>
@@ -121,7 +133,14 @@ details ul{padding-left:20px;margin:.6em 0 0}details li{color:var(--mut);line-he
 <main>
 <header><img class="logo" src="icon.svg" alt=""><h1>Aposta <span>Certa</span></h1></header>
 <div id="app"></div>
+<button class="link" id="leave" hidden>← Sair e voltar à criação de sala</button>
 </main>
+<button id="chatbtn" hidden aria-label="Abrir o chat">💬<b id="unread" hidden></b></button>
+<section id="chat" hidden aria-label="Chat da sala">
+<div class="chathead"><span>Chat da sala</span><button id="chatx" aria-label="Fechar o chat">✕</button></div>
+<div id="msgs" aria-live="polite"></div>
+<form id="chatf"><input type="text" id="chatin" maxlength="200" placeholder="Escreva uma mensagem" autocomplete="off" enterkeyhint="send"><button id="chatsend">Enviar</button></form>
+</section>
 
 <script src="mqtt.min.js"></script>
 <script src="perguntas.js"></script>
@@ -216,7 +235,7 @@ function localJoin(code,cb){
   bc.onmessage=e=>{const m=e.data;if(m.to===ME.pid)cb.onData(m.data)};
   addEventListener('pagehide',()=>bc.postMessage({to:'host',type:'bye',from:ME.pid}));
   setTimeout(()=>cb.onOpen({send:o=>bc.postMessage({to:'host',from:ME.pid,data:o})}),0);
-  return{close(){bc.close()}};
+  return{close(){bc.postMessage({to:'host',type:'bye',from:ME.pid});bc.close()}};
 }
 // Os celulares conversam por um servidor público de mensagens (MQTT), sem ligação direta entre eles.
 // clean:false + qos 1: o que chega enquanto o celular está pausado é entregue quando ele volta.
@@ -290,11 +309,20 @@ function hostMsg(pid,m){
   if(!R)return;
   const isHost=pid===R.hostPid;
   switch(m.t){
+    case 'chat':{
+      const p=getP(pid),text=String(m.text||'').trim().slice(0,200),id=pid+':'+m.cid;
+      R.chat=R.chat||[];
+      if(!p||!text||R.chat.some(x=>x.id===id))return;
+      const msg={id,pid,name:p.name,av:p.av,text};
+      R.chat=R.chat.concat(msg).slice(-50);store.set('ac_host',R);
+      R.players.forEach(x=>{if(x.id!==ME.pid&&x.on&&net)net.send(x.id,{t:'chat',msg})});
+      addChat([msg]);return}
     case 'join':{
       let p=getP(pid);
       const nmv=String(m.name||'Jogador').slice(0,16);
       if(p){p.on=true;p.name=nmv;p.av=cleanAv(m.av)}
       else R.players.push({id:pid,name:nmv,av:cleanAv(m.av),score:0,on:true});
+      if(R.chat&&pid!==ME.pid&&net)net.send(pid,{t:'chatlog',list:R.chat});
       break}
     case 'guess':{
       if(R.phase!=='guess'||!R.roster.includes(pid))break;
@@ -355,6 +383,7 @@ function hostStart(code,saved){
   if(me){me.on=true;me.name=ME.name;me.av=ME.av}else R.players.push({id:ME.pid,name:ME.name,av:ME.av,score:0,on:true});
   R.players.forEach(p=>{if(p.id!==ME.pid)p.on=false});   // os outros precisam reconectar
   connErr=null;showConnecting('Criando a sala…');
+  chat=[];addChat(R.chat,true);drawChat();
   if(net)net.close();
   clearTimeout(hostT);ready=false;
   hostT=setTimeout(()=>{if(!ready){connErr='O serviço de conexão não respondeu em 15 segundos (timeout). Pode ser sua rede ou o serviço fora do ar. Tente trocar de Wi-Fi para 4G (ou o contrário).';show(null)}},15000);
@@ -382,7 +411,13 @@ function clientJoin(code){
   },3000);
   cnet=joinNet(code,{
     onOpen:c=>{cn=c;hello()},
-    onData:d=>{if(d&&d.t==='state'){cState=d.s;show(d.s)}},
+    onData:d=>{
+      if(!d)return;
+      if(d.t==='state'){cState=d.s;show(d.s)}
+      else if(d.t==='chat')addChat([d.msg]);
+      else if(d.t==='chatlog')addChat(d.list,true);
+      else if(d.t==='closed'){leaveJoin();cState=null;history.replaceState(null,'',location.pathname+location.search);viewHome();app.insertAdjacentHTML('afterbegin','<div class="err">O criador encerrou a sala.</div>')}
+    },
     onClose:()=>{},
     onError:e=>{
       if(cState)return;
@@ -390,6 +425,38 @@ function clientJoin(code){
       connErr='Não consegui falar com o servidor de salas ('+(e&&e.type||'erro')+'). Troque de Wi-Fi para 4G/5G (ou o contrário) e tente de novo.';show(null)}});
 }
 function send(m){if(R&&R.hostPid===ME.pid)hostMsg(ME.pid,m);else if(cn)cn.send(m)}
+
+/* =====================  CHAT E SAÍDA DA SALA  ===================== */
+let chat=[],unread=0,rulesOpen=true;
+function drawChat(){
+  $('msgs').innerHTML=chat.length?chat.map(m=>'<div class="msg">'+avSVG(m.av,30)+'<div><small>'+esc(m.name)+(m.pid===ME.pid?' (você)':'')+'</small>'+esc(m.text)+'</div></div>').join(''):'<p class="mut center">Ninguém falou ainda.</p>';
+  $('msgs').scrollTop=$('msgs').scrollHeight;
+}
+function drawUnread(){$('unread').textContent=unread>9?'9+':unread;$('unread').hidden=!unread}
+function addChat(list,quiet){
+  let added=false;
+  (list||[]).forEach(m=>{if(!m||chat.some(x=>x.id===m.id))return;chat.push(m);added=true;if(!quiet&&$('chat').hidden&&m.pid!==ME.pid)unread++});
+  if(added){chat=chat.slice(-50);drawChat();drawUnread()}
+}
+function openChat(v){$('chat').hidden=!v;$('chatbtn').hidden=v;if(v){unread=0;drawUnread();drawChat()}}
+function roomUI(on){
+  $('leave').hidden=!on;
+  if(!on){chat=[];unread=0;rulesOpen=true;drawUnread();$('chat').hidden=true;$('chatbtn').hidden=true;$('chatin').value=''}
+  else if($('chat').hidden)$('chatbtn').hidden=false;
+}
+function leaveRoom(){
+  if(R&&R.hostPid===ME.pid){
+    if(!confirm('Sair vai encerrar a sala para todo mundo. Sair mesmo?'))return;
+    R.players.forEach(p=>{if(p.id!==ME.pid&&net)net.send(p.id,{t:'closed'})});
+  }else if(!confirm('Sair desta sala?'))return;
+  clearTimeout(hostT);if(net)net.close();net=null;R=null;store.del('ac_host');
+  leaveJoin();cState=null;connErr=null;myGuess=null;app.onclick=null;
+  history.replaceState(null,'',location.pathname+location.search);viewHome();
+}
+$('leave').onclick=leaveRoom;
+$('chatbtn').onclick=()=>openChat(true);
+$('chatx').onclick=()=>openChat(false);
+$('chatf').onsubmit=e=>{e.preventDefault();const text=$('chatin').value.trim();if(!text)return;send({t:'chat',text,cid:rid()});$('chatin').value=''};
 
 /* =====================  TELAS  ===================== */
 let lastKey='',myGuess=null;
@@ -404,7 +471,16 @@ function confetti(){
 }
 const who=(s,id,px)=>{const p=s.players.find(x=>x.id===id);return p?'<span class="who">'+avSVG(p.av,px||22)+esc(p.name)+'</span>':''};
 
+const rulesBox=open=>'<details'+(open?' open':'')+'><summary>Como jogar</summary><ul>'+
+  '<li>Aparece uma <b>pergunta com resposta numérica</b>. Ninguém sabe a resposta!</li>'+
+  '<li>Todos enviam um <b>palpite</b> em segredo.</li>'+
+  '<li>Os palpites viram cartas em ordem, junto com a carta <b>“Menor que todos”</b>. Cada um <b>aposta</b> na carta vencedora: o <b>maior palpite que não passou da resposta</b>.</li>'+
+  '<li>Quem aposta certo ganha <b>1 ponto</b>. Quem escreveu o palpite vencedor ganha <b>+1</b>. Se “Menor que todos” vencer, quem apostou nele ganha <b>2</b>.</li>'+
+  '<li>Na <b>última rodada</b> os pontos valem em <b>dobro</b>!</li>'+
+  '</ul></details>';
+
 function viewHome(){
+  roomUI(false);
   lastKey='home';
   const hc=codeFromHash();
   app.innerHTML=
@@ -417,12 +493,7 @@ function viewHome(){
      :'<button class="btn" id="mk">Criar sala</button>')+'</div>'+
   (hc?'':'<div class="card"><label for="cd">Já tem um código de sala?</label><input type="text" id="cd" maxlength="4" placeholder="ABCD" style="text-transform:uppercase;letter-spacing:8px;text-align:center;font-family:var(--disp);font-size:1.5rem"><button class="btn alt" id="join2">Entrar na sala</button></div>')+
   (connErr?'<div class="err">'+esc(connErr)+'</div>':'')+
-  '<details><summary>Como jogar</summary><ul>'+
-  '<li>Aparece uma <b>pergunta com resposta numérica</b>. Ninguém sabe a resposta!</li>'+
-  '<li>Todos enviam um <b>palpite</b> em segredo.</li>'+
-  '<li>Os palpites viram cartas em ordem, junto com a carta <b>“Menor que todos”</b>. Cada um <b>aposta</b> na carta vencedora: o <b>maior palpite que não passou da resposta</b>.</li>'+
-  '<li>Quem aposta certo ganha <b>1 ponto</b>. Quem escreveu o palpite vencedor ganha <b>+1</b>. Se “Menor que todos” vencer, quem apostou nele ganha <b>2</b>.</li>'+
-  '<li>Na <b>última rodada</b> os pontos valem em <b>dobro</b>!</li></ul></details>';
+  rulesBox(false);
   const drawAv=()=>{$('avprev').innerHTML=avSVG(ME.av,110)};
   const drawEd=()=>{
     $('avedit').innerHTML=AV_ROWS.map(([lab,k,t])=>{
@@ -454,6 +525,7 @@ function show(s){
       $('home').onclick=()=>{R=null;connErr=null;store.del('ac_host');leaveJoin();location.hash='';viewHome()}}
     return;
   }
+  roomUI(true);
   const key=s.phase+':'+s.round;
   if(s.phase==='guess'&&key===lastKey&&$('gstat')){updateGuess(s);return}
   app.onclick=null;
@@ -469,11 +541,13 @@ function viewLobby(s){
   '<div class="card"><div class="mut">Jogadores ('+on+')</div><div class="pl" style="gap:14px">'+s.players.map(p=>'<div class="ptile'+(p.on?'':' off')+'">'+avSVG(p.av,56)+'<span>'+esc(p.name)+(p.id===s.hostPid?' 👑':'')+'</span></div>').join('')+'</div>'+
   (host?'<h2 style="margin-left:0">Número de rodadas</h2><div class="chips">'+[5,8,10,15].map(n=>'<button class="chip'+(s.rounds===n?' on':'')+'" data-n="'+n+'">'+n+'</button>').join('')+'</div><button class="btn" id="start"'+(on<2?' disabled':'')+'>Começar o jogo</button>'+(on<2?'<div class="hint center">Espere pelo menos mais 1 jogador.</div>':'')+'<div class="hint center">Mantenha este app aberto: você é o anfitrião da sala.</div>'
         :'<p class="center mut">Aguardando o anfitrião começar… ('+s.rounds+' rodadas)</p>')+'</div>'+
+  rulesBox(rulesOpen)+
   (s.players.some(p=>p.score>0)?'<h2>Placar da partida anterior</h2><div class="card">'+scoreRows(s)+'</div>':'');
   $('share').onclick=async()=>{
     try{if(navigator.share){await navigator.share({title:'Aposta Certa',text:'Vem jogar Aposta Certa comigo! Sala '+s.code,url});return}}catch(e){if(e&&e.name==='AbortError')return}
     copyLink(url)};
   $('copy').onclick=()=>copyLink(url);
+  app.querySelector('details').ontoggle=e=>{rulesOpen=e.target.open};
   if(host){app.onclick=e=>{const n=e.target.dataset&&e.target.dataset.n;if(n)act({t:'rounds',n:+n})};$('start').onclick=()=>act({t:'start'})}
 }
 function copyLink(url){
