@@ -275,11 +275,11 @@ function netJoin(code,cb){
   const bye={from:ME.pid,d:{t:'bye'}};
   const m=mqttOpen('ac-p-'+code+'-'+ME.pid,{will:{topic:topic(code,'h'),payload:JSON.stringify(bye),qos:1}});
   const conn={send:o=>m.pub(topic(code,'h'),{from:ME.pid,d:o})};
-  let opened=false;
+  let opened=false,closed=false;
   const t=setTimeout(()=>{if(!opened)cb.onError({type:'network'})},14000);
-  m.c.on('connect',()=>m.sub([topic(code,'p/'+ME.pid),topic(code,'all')],()=>{opened=true;clearTimeout(t);cb.onOpen(conn)}));
-  m.c.on('message',(tp,b)=>{const o=parse(b);if(!o)return;if(o.t==='hello')cb.onOpen(conn);else cb.onData(o)});
-  return{close(){clearTimeout(t);if(m.c.connected)m.pub(topic(code,'h'),bye);m.end()}};
+  m.c.on('connect',()=>m.sub([topic(code,'p/'+ME.pid),topic(code,'all')],()=>{if(closed)return;opened=true;clearTimeout(t);cb.onOpen(conn)}));
+  m.c.on('message',(tp,b)=>{const o=parse(b);if(!o||closed)return;if(o.t==='hello')cb.onOpen(conn);else cb.onData(o)});
+  return{close(){closed=true;clearTimeout(t);if(m.c.connected)m.pub(topic(code,'h'),bye);m.end()}};
 }
 const hostNet=LOCAL?localHost:netHost, joinNet=LOCAL?localJoin:netJoin;
 
@@ -446,14 +446,20 @@ function addChat(list,quiet){
 function openChat(v){$('chat').hidden=!v;$('chatbtn').hidden=v;if(v){unread=0;drawUnread();drawChat()}}
 function roomUI(on){
   $('leave').hidden=!on;
+  if(!on)disarmLeave();
   if(!on){chat=[];unread=0;rulesOpen=true;drawUnread();$('chat').hidden=true;$('chatbtn').hidden=true;$('chatin').value=''}
   else if($('chat').hidden)$('chatbtn').hidden=false;
 }
+const LEAVE_TEXT=$('leave').textContent;
+let leaveArm=null;
+function disarmLeave(){clearTimeout(leaveArm);leaveArm=null;$('leave').textContent=LEAVE_TEXT}
 function leaveRoom(){
-  if(R&&R.hostPid===ME.pid){
-    if(!confirm('Sair vai encerrar a sala para todo mundo. Sair mesmo?'))return;
-    R.players.forEach(p=>{if(p.id!==ME.pid&&net)net.send(p.id,{t:'closed'})});
-  }else if(!confirm('Sair desta sala?'))return;
+  const host=R&&R.hostPid===ME.pid;
+  if(!leaveArm){
+    $('leave').textContent=host?'Toque de novo para sair (a sala encerra para todos)':'Toque de novo para sair da sala';
+    leaveArm=setTimeout(disarmLeave,5000);return}
+  disarmLeave();
+  if(host)R.players.forEach(p=>{if(p.id!==ME.pid&&net)net.send(p.id,{t:'closed'})});
   clearTimeout(hostT);if(net)net.close();net=null;R=null;store.del('ac_host');
   leaveJoin();cState=null;connErr=null;myGuess=null;app.onclick=null;
   history.replaceState(null,'',location.pathname+location.search);viewHome();
