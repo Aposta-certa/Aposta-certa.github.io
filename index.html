@@ -156,7 +156,9 @@ const store={get(k,d){try{const v=kv.getItem(k);return v?JSON.parse(v):d}catch(e
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const rid=()=>Math.random().toString(36).slice(2,10);
 const mkCode=()=>{const A='ABCDEFGHJKLMNPQRSTUVWXYZ';let s='';for(let i=0;i<4;i++)s+=A[Math.floor(Math.random()*A.length)];return s};
-const QS=window.PERGUNTAS.map(([c,q,v,u,n],i)=>({id:i,q,v,u,n}));
+const CATS=window.CATEGORIAS;
+const QS=window.PERGUNTAS.map(([c,q,v,u,n],i)=>({id:i,c,q,v,u,n}));
+const catName=c=>CATS[c]?CATS[c][0]+' '+CATS[c][1]:'';
 const fmtNum=(v,u)=>u==='ano'?String(v):v.toLocaleString('pt-BR');
 const fmtFull=(v,u)=>fmtNum(v,u)+(u&&u!=='ano'?' '+u:'');
 const shareUrl=code=>location.href.split('#')[0].split('?')[0]+(LOCAL?'?local':'')+'#sala='+code;
@@ -292,7 +294,7 @@ function snapshot(){
   const votesBy={};
   if(inVote)Object.entries(R.votes).forEach(([pid,k])=>{(votesBy[k]=votesBy[k]||[]).push(pid)});
   return{code:R.code,hostPid:R.hostPid,phase:R.phase,round:R.round,rounds:R.rounds,
-    q:R.q?{text:R.q.q,u:R.q.u}:null,
+    q:R.q?{text:R.q.q,u:R.q.u,c:R.q.c}:null,cats:R.cats||[],
     players:R.players.map(p=>({id:p.id,name:p.name,av:p.av,score:p.score,on:p.on,inRound:R.roster.includes(p.id),g:R.guesses[p.id]!==undefined,v:R.votes[p.id]!==undefined})),
     cards:inVote?R.cards:[],votes:votesBy,
     authors:R.phase==='reveal'?R.authors:{},
@@ -332,8 +334,9 @@ function hostMsg(pid,m){
       if(R.phase!=='vote'||!R.roster.includes(pid))break;
       if(!R.cards.some(c=>c.k===m.k))break;
       R.votes[pid]=m.k;checkVoteDone();break}
+    case 'cat':if(isHost&&R.phase==='lobby'){const cur=R.cats||[];R.cats=!CATS[m.c]?[]:cur.includes(m.c)?cur.filter(x=>x!==m.c):cur.concat(m.c)}break;
     case 'rounds':if(isHost&&R.phase==='lobby')R.rounds=m.n;break;
-    case 'start':if(isHost&&R.phase==='lobby'&&R.players.filter(p=>p.on).length>=2){R.players.forEach(p=>p.score=0);R.round=0;R.used=[];startRound()}break;
+    case 'start':if(isHost&&R.phase==='lobby'&&R.players.filter(p=>p.on).length>=2){R.players.forEach(p=>p.score=0);R.round=0;startRound()}break;
     case 'force':if(isHost){if(R.phase==='guess')toVote();else if(R.phase==='vote')doReveal()}break;
     case 'next':if(isHost&&R.phase==='reveal'){if(R.round>=R.rounds)R.phase='end';else startRound()}break;
     case 'restart':if(isHost&&R.phase==='end'){R.phase='lobby';R.round=0;R.q=null;R.reveal=null;R.players.forEach(p=>p.score=0)}break;
@@ -346,7 +349,9 @@ function hostClosed(pid){
   pushState();
 }
 function startRound(){
-  let pool=QS.filter(q=>!R.used.includes(q.id));if(!pool.length){R.used=[];pool=QS}
+  const cats=R.cats||[],mine=cats.length?QS.filter(q=>cats.includes(q.c)):QS;   // nenhuma marcada = todas
+  let pool=mine.filter(q=>!R.used.includes(q.id));
+  if(!pool.length){R.used=R.used.filter(id=>!mine.some(q=>q.id===id));pool=mine}
   const q=pool[Math.floor(Math.random()*pool.length)];
   R.used.push(q.id);R.q=q;R.round++;R.phase='guess';
   R.roster=R.players.filter(p=>p.on).map(p=>p.id);
@@ -539,8 +544,8 @@ function viewLobby(s){
   '<p class="hint">Mande o link para os amigos entrarem pelo celular.</p>'+
   '<button class="btn" id="share">Compartilhar link</button><button class="btn ghost" id="copy">Copiar link</button><div class="hint" id="cmsg"></div></div>'+
   '<div class="card"><div class="mut">Jogadores ('+on+')</div><div class="pl" style="gap:14px">'+s.players.map(p=>'<div class="ptile'+(p.on?'':' off')+'">'+avSVG(p.av,56)+'<span>'+esc(p.name)+(p.id===s.hostPid?' 👑':'')+'</span></div>').join('')+'</div>'+
-  (host?'<h2 style="margin-left:0">Número de rodadas</h2><div class="chips">'+[5,8,10,15].map(n=>'<button class="chip'+(s.rounds===n?' on':'')+'" data-n="'+n+'">'+n+'</button>').join('')+'</div><button class="btn" id="start"'+(on<2?' disabled':'')+'>Começar o jogo</button>'+(on<2?'<div class="hint center">Espere pelo menos mais 1 jogador.</div>':'')+'<div class="hint center">Mantenha este app aberto: você é o anfitrião da sala.</div>'
-        :'<p class="center mut">Aguardando o anfitrião começar… ('+s.rounds+' rodadas)</p>')+'</div>'+
+  (host?'<h2 style="margin-left:0">Número de rodadas</h2><div class="chips">'+[5,8,10,15].map(n=>'<button class="chip'+(s.rounds===n?' on':'')+'" data-n="'+n+'">'+n+'</button>').join('')+'</div><h2 style="margin-left:0">Categorias</h2><div class="chips"><button class="chip'+(s.cats.length?'':' on')+'" data-cat="all">🎲 Todas</button>'+Object.keys(CATS).map(k=>'<button class="chip'+(s.cats.includes(k)?' on':'')+'" data-cat="'+k+'">'+catName(k)+'</button>').join('')+'</div><button class="btn" id="start"'+(on<2?' disabled':'')+'>Começar o jogo</button>'+(on<2?'<div class="hint center">Espere pelo menos mais 1 jogador.</div>':'')+'<div class="hint center">Mantenha este app aberto: você é o anfitrião da sala.</div>'
+        :'<p class="center mut">Aguardando o anfitrião começar… ('+s.rounds+' rodadas)</p><p class="center hint">Categorias: '+(s.cats.length?s.cats.map(catName).join(', '):'todas')+'</p>')+'</div>'+
   rulesBox(rulesOpen)+
   (s.players.some(p=>p.score>0)?'<h2>Placar da partida anterior</h2><div class="card">'+scoreRows(s)+'</div>':'');
   $('share').onclick=async()=>{
@@ -548,7 +553,7 @@ function viewLobby(s){
     copyLink(url)};
   $('copy').onclick=()=>copyLink(url);
   app.querySelector('details').ontoggle=e=>{rulesOpen=e.target.open};
-  if(host){app.onclick=e=>{const n=e.target.dataset&&e.target.dataset.n;if(n)act({t:'rounds',n:+n})};$('start').onclick=()=>act({t:'start'})}
+  if(host){app.onclick=e=>{const d=e.target.dataset||{};if(d.n)act({t:'rounds',n:+d.n});if(d.cat)act({t:'cat',c:d.cat})};$('start').onclick=()=>act({t:'start'})}
 }
 function copyLink(url){
   const done=()=>{const m=$('cmsg');if(m)m.textContent='Link copiado! Cole no grupo.'};
@@ -558,7 +563,7 @@ function copyLink(url){
 
 function qCard(s){
   const u=s.q.u&&s.q.u!=='ano'?'<div class="hint">Responda em: <b>'+esc(s.q.u)+'</b></div>':'';
-  return '<div class="card"><span class="tag">Rodada '+s.round+' de '+s.rounds+(s.round>=s.rounds?' · PONTOS EM DOBRO':'')+'</span><div class="bar"><b style="width:'+(s.round/s.rounds*100)+'%"></b></div><p class="big">'+esc(s.q.text)+'</p>'+u+'</div>';
+  return '<div class="card"><span class="tag">Rodada '+s.round+' de '+s.rounds+(s.round>=s.rounds?' · PONTOS EM DOBRO':'')+'</span> <span class="tag">'+esc(catName(s.q.c))+'</span><div class="bar"><b style="width:'+(s.round/s.rounds*100)+'%"></b></div><p class="big">'+esc(s.q.text)+'</p>'+u+'</div>';
 }
 function viewGuess(s){
   const me=s.players.find(p=>p.id===ME.pid),done=me&&me.g,eligible=me&&me.inRound;
